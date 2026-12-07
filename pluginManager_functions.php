@@ -1,4 +1,5 @@
 <?php
+
 /**
  * Plugin Manager - Helper Functions
  */
@@ -47,93 +48,130 @@ function pluginManager_getDefaultSettings(): array
 	return [
 		'showInactivePlugins' => true,
 		'showSystemPlugins' => true,
-		'groupByStatus' => true,
+		'groupByStatus' => false,
+		'groupUtilityPlugins' => true,
 		'checkForUpdates' => true,
-		'updateCheckInterval' => 86400, // 24 hours in seconds
-		'lastUpdateCheck' => 0,
-		'pluginSortOrder' => [], // Array of plugin paths in custom sort order
+		'compactView' => false,
+		'defaultSortOrder' => 'custom',
+		'customSortOrder' => [],
+		'favorites' => [],
 	];
 }
 
 /**
- * Get all plugins with their action links
+ * Get all plugins with their action menu items and metadata
  *
- * @return array Array of plugins with menu items
+ * @return array Array of plugins with their actions and metadata
  */
-function pluginManager_getPluginsWithActions(): array
+/**
+ * The HTML of a plugin's links on the Plugins menu, the way the CMS prints them on that plugin's row.
+ *
+ * CMS 3.x kept them in $GLOBALS['PLUGIN_ACTION_MENU_LINKS']; CMS 4.0 removed that global and prints them from the
+ * plugin_actions hook. Both versions run that hook with the plugin's filename, so capturing it works on either.
+ */
+function pluginManager_getActionLinksHtml(string $pluginFilename): string
 {
-	$allPlugins = getPluginList(false);
-	$pluginsWithActions = [];
-
-	foreach ($allPlugins as $path => $pluginData) {
-		// Get registered actions for this plugin
-		$actions = pluginManager_getPluginActions($path, $pluginData);
-
-		$pluginsWithActions[] = [
-			'path' => $path,
-			'data' => $pluginData,
-			'actions' => $actions,
-		];
-	}
-
-	return $pluginsWithActions;
+	ob_start();
+	\Itools\Cmsb\Plugin::action('plugin_actions', $pluginFilename);
+	return (string) ob_get_clean();
 }
 
 /**
- * Get plugin action links from global plugin actions registry
- *
- * @param string $pluginPath Path to plugin file
- * @param array $pluginData Plugin metadata
- * @return array Array of action links
+ * The plugin action links in that HTML: [[handler, label], ...]. Matches both 3.x links (href="?_pluginAction=x">)
+ * and 4.0's (href='?_pluginAction=x' data-method='post'>).
  */
-function pluginManager_getPluginActions(string $pluginPath, array $pluginData): array
+function pluginManager_parseActionLinks(string $html): array
 {
-	// Check if plugin has registered menu links
-	if (empty($GLOBALS['PLUGIN_ACTION_MENU_LINKS'][$pluginPath])) {
-		return [];
-	}
-
-	$actions = [];
-	$menuLinksHTML = $GLOBALS['PLUGIN_ACTION_MENU_LINKS'][$pluginPath];
-
-	// Parse the HTML links to extract action information
-	// Links are in format: <a href="?_pluginAction=functionName">Link Text</a>
-	if (preg_match_all('/<a[^>]+href=["\']\?_pluginAction=([^"\']+)["\']>([^<]+)<\/a>/i', $menuLinksHTML, $matches, PREG_SET_ORDER)) {
-		foreach ($matches as $match) {
-			$actions[] = [
-				'name' => html_entity_decode(strip_tags($match[2]), ENT_QUOTES, 'UTF-8'),
-				'url' => '?_pluginAction=' . urlencode($match[1]),
-				'actionName' => $match[1],
-			];
+	$links = [];
+	if (preg_match_all('/<a\b[^>]*\bhref=(["\'])\?_pluginAction=([^"\'&]+)[^"\']*\1[^>]*>(.*?)<\/a>/is', $html, $matches, PREG_SET_ORDER)) {
+		foreach ($matches as $m) {
+			$links[] = [urldecode(html_entity_decode($m[2], ENT_QUOTES, 'UTF-8')), html_entity_decode(strip_tags($m[3]), ENT_QUOTES, 'UTF-8')];
 		}
 	}
+	return $links;
+}
 
-	return $actions;
+function pluginManager_getPluginsWithActions(): array
+{
+	global $APP;
+
+	$allPlugins = getPluginList();
+
+	$plugins = [];
+
+	foreach ($allPlugins as $pluginPath => $pluginInfo) {
+		// Use the isActive flag from getPluginList()
+		$isActive = $pluginInfo['isActive'] ?? false;
+		$pluginFile = $pluginInfo['filename'] ?? $pluginPath;
+		$isSystem = (strpos($pluginFile, '/plugins/_') !== false) || (strpos($pluginFile, '_') === 0);
+		$actions = [];
+
+		// Get plugin action menu links if active
+		if ($isActive) {
+			foreach (pluginManager_parseActionLinks(pluginManager_getActionLinksHtml($pluginFile)) as [$handler, $label]) {
+				$actions[] = ['label' => $label, 'handler' => $handler];
+			}
+		}
+
+		// Get last modified date
+		$lastModified = null;
+		$fullPath = CMS_DIR . '/plugins/' . $pluginFile;
+		if (file_exists($fullPath)) {
+			$lastModified = filemtime($fullPath);
+		}
+
+		// Determine if utility plugin (only deactivate button, no other actions)
+		$isUtility = $isActive && empty($actions);
+
+		$plugins[$pluginPath] = [
+			'path' => $pluginPath,
+			'name' => $pluginInfo['name'] ?? basename($pluginPath),
+			'description' => $pluginInfo['description'] ?? '',
+			'version' => $pluginInfo['version'] ?? '',
+			'author' => $pluginInfo['author'] ?? '',
+			'authorUri' => $pluginInfo['authorUri'] ?? '',
+			'file' => $pluginFile,
+			'isActive' => $isActive,
+			'isSystem' => $isSystem,
+			'isUtility' => $isUtility,
+			'actions' => $actions,
+			'lastModified' => $lastModified,
+		];
+	}
+
+	return $plugins;
 }
 
 /**
  * Get plugin statistics
  *
- * @return array Statistics
+ * @return array Statistics array
  */
 function pluginManager_getStats(): array
 {
-	$allPlugins = getPluginList(false);
-	$activePlugins = getPluginList(true);
+	$plugins = pluginManager_getPluginsWithActions();
 
 	$stats = [
-		'total' => count($allPlugins),
-		'active' => count($activePlugins),
-		'inactive' => count($allPlugins) - count($activePlugins),
+		'total' => count($plugins),
+		'active' => 0,
+		'inactive' => 0,
 		'system' => 0,
-		'custom' => 0,
+		'utility' => 0,
 	];
 
-	foreach ($allPlugins as $plugin) {
-		if ($plugin['isSystemPlugin']) {
-			$stats['system']++;
+	foreach ($plugins as $plugin) {
+		if ($plugin['isActive']) {
+			$stats['active']++;
 		} else {
-			$stats['custom']++;
+			$stats['inactive']++;
+		}
+
+		if ($plugin['isSystem']) {
+			$stats['system']++;
+		}
+
+		if ($plugin['isUtility']) {
+			$stats['utility']++;
 		}
 	}
 
@@ -141,839 +179,968 @@ function pluginManager_getStats(): array
 }
 
 /**
- * Render the home dashboard (called when replaceHomepage is enabled)
+ * Filter plugins by search query
+ *
+ * @param array $plugins Plugins array
+ * @param string $searchQuery Search query
+ * @return array Filtered plugins
+ */
+function pluginManager_filterBySearch(array $plugins, string $searchQuery): array
+{
+	if (trim($searchQuery) === '') {
+		return $plugins;
+	}
+
+	$query = strtolower(trim($searchQuery));
+	$filtered = [];
+
+	foreach ($plugins as $path => $plugin) {
+		$searchableText = strtolower(
+			$plugin['name'] . ' ' .
+				$plugin['description'] . ' ' .
+				$plugin['author'] . ' ' .
+				$plugin['version']
+		);
+
+		if (strpos($searchableText, $query) !== false) {
+			$filtered[$path] = $plugin;
+		}
+	}
+
+	return $filtered;
+}
+
+/**
+ * Highlight search terms in text
+ *
+ * @param string $text Text to highlight
+ * @param string $searchQuery Search query
+ * @return string HTML with highlighted terms
+ */
+function pluginManager_highlightSearch(string $text, string $searchQuery): string
+{
+	if (trim($searchQuery) === '') {
+		return htmlencode($text);
+	}
+
+	$query = trim($searchQuery);
+	$escapedText = htmlencode($text);
+	$escapedQuery = htmlencode($query);
+
+	// Case-insensitive highlighting
+	$pattern = '/(' . preg_quote($escapedQuery, '/') . ')/i';
+	$highlighted = preg_replace(
+		$pattern,
+		'<mark style="background-color:#fff3cd;padding:2px 4px;border-radius:2px;">$1</mark>',
+		$escapedText
+	);
+
+	return $highlighted;
+}
+
+/**
+ * Sort plugins by specified method
+ *
+ * @param array $plugins Plugins array
+ * @param string $sortMethod Sort method: 'custom', 'alphabetical', 'author', 'lastUpdated'
+ * @param array $customOrder Custom sort order (plugin paths)
+ * @return array Sorted plugins
+ */
+function pluginManager_sortPlugins(array $plugins, string $sortMethod, array $customOrder = []): array
+{
+	switch ($sortMethod) {
+		case 'alphabetical':
+			uasort($plugins, function ($a, $b) {
+				return strcasecmp($a['name'], $b['name']);
+			});
+			break;
+
+		case 'author':
+			uasort($plugins, function ($a, $b) {
+				$authorCompare = strcasecmp($a['author'], $b['author']);
+				if ($authorCompare === 0) {
+					return strcasecmp($a['name'], $b['name']);
+				}
+				return $authorCompare;
+			});
+			break;
+
+		case 'lastUpdated':
+			uasort($plugins, function ($a, $b) {
+				$aTime = $a['lastModified'] ?? 0;
+				$bTime = $b['lastModified'] ?? 0;
+				return $bTime - $aTime; // Newest first
+			});
+			break;
+
+		case 'custom':
+			if (!empty($customOrder)) {
+				$ordered = [];
+				// Add plugins in custom order first
+				foreach ($customOrder as $path) {
+					if (isset($plugins[$path])) {
+						$ordered[$path] = $plugins[$path];
+					}
+				}
+				// Add any remaining plugins not in custom order
+				foreach ($plugins as $path => $plugin) {
+					if (!isset($ordered[$path])) {
+						$ordered[$path] = $plugin;
+					}
+				}
+				$plugins = $ordered;
+			}
+			break;
+	}
+
+	return $plugins;
+}
+
+/**
+ * Check if plugin is favorited
+ *
+ * @param string $pluginPath Plugin path
+ * @param array $favorites Array of favorited plugin paths
+ * @return bool True if favorited
+ */
+function pluginManager_isFavorite(string $pluginPath, array $favorites): bool
+{
+	return in_array($pluginPath, $favorites);
+}
+
+/**
+ * Toggle favorite status for a plugin
+ *
+ * @param string $pluginPath Plugin path
+ * @param array $favorites Current favorites array
+ * @return array Updated favorites array
+ */
+function pluginManager_toggleFavorite(string $pluginPath, array $favorites): array
+{
+	if (pluginManager_isFavorite($pluginPath, $favorites)) {
+		// Remove from favorites
+		$favorites = array_values(array_diff($favorites, [$pluginPath]));
+	} else {
+		// Add to favorites
+		$favorites[] = $pluginPath;
+	}
+	return $favorites;
+}
+
+/**
+ * Separate favorites from other plugins
+ *
+ * @param array $plugins Plugins array
+ * @param array $favorites Favorited plugin paths
+ * @return array ['favorites' => [], 'others' => []]
+ */
+function pluginManager_separateFavorites(array $plugins, array $favorites): array
+{
+	$favoritePlugins = [];
+	$otherPlugins = [];
+
+	foreach ($plugins as $path => $plugin) {
+		if (pluginManager_isFavorite($path, $favorites)) {
+			$favoritePlugins[$path] = $plugin;
+		} else {
+			$otherPlugins[$path] = $plugin;
+		}
+	}
+
+	return [
+		'favorites' => $favoritePlugins,
+		'others' => $otherPlugins,
+	];
+}
+
+/**
+ * Render the home dashboard (used by both homepage and admin dashboard)
+ *
+ * @return void
  */
 function pluginManager_renderHomeDashboard(): void
 {
-	global $CURRENT_USER;
-
 	$settings = pluginManager_loadSettings();
+	$allPlugins = pluginManager_getPluginsWithActions();
 	$stats = pluginManager_getStats();
-	$plugins = pluginManager_getPluginsWithActions();
-	$csrfToken = $_SESSION['_csrf'] ?? $_SESSION['_CSRFToken'] ?? ''; // Support both 3.82 (_csrf) and 3.81 (_CSRFToken)
 
-	// Check for updates
-	$updateInfo = pluginManager_checkForUpdates();
+	// Get search query and current sort
+	$searchQuery = trim($_GET['search'] ?? '');
+	$currentSort = $_GET['sort'] ?? $settings['defaultSortOrder'];
 
-	// Apply custom sort order
-	$plugins = pluginManager_sortPlugins($plugins, $settings['pluginSortOrder']);
+	// Validate sort method
+	$validSorts = ['custom', 'alphabetical', 'author', 'lastUpdated'];
+	if (!in_array($currentSort, $validSorts)) {
+		$currentSort = $settings['defaultSortOrder'];
+	}
 
-	// Filter based on settings
+	// Filter by search
+	if ($searchQuery !== '') {
+		$allPlugins = pluginManager_filterBySearch($allPlugins, $searchQuery);
+	}
+
+	// Check for updates if enabled
+	$updates = [];
+	if ($settings['checkForUpdates']) {
+		$updates = pluginManager_checkForUpdates();
+	}
+
+	// Statistics Cards
+	echo '<div class="row" style="margin-bottom:20px">';
+
+	// Search Bar
+	echo '<div class="col-md-12" style="margin-bottom:15px">';
+	echo '<form method="GET" action="" style="margin:0">';
+	echo '<input type="hidden" name="_pluginAction" value="pluginManager_adminDashboard">';
+	if ($currentSort !== $settings['defaultSortOrder']) {
+		echo '<input type="hidden" name="sort" value="' . htmlencode($currentSort) . '">';
+	}
+	echo '<div class="input-group">';
+	echo '<input type="text" name="search" class="form-control" placeholder="' . t('Search plugins...') . '" value="' . htmlencode($searchQuery) . '" aria-label="' . t('Search plugins') . '">';
+	echo '<span class="input-group-btn">';
+	echo '<button class="btn btn-default" type="submit" aria-label="' . t('Search') . '">';
+	echo '<i class="fa-duotone fa-solid fa-magnifying-glass"></i> ' . t('Search');
+	echo '</button>';
+	if ($searchQuery !== '') {
+		echo '<a href="?_pluginAction=pluginManager_adminDashboard' . ($currentSort !== $settings['defaultSortOrder'] ? '&sort=' . urlencode($currentSort) : '') . '" class="btn btn-warning" title="' . t('Clear search') . '">';
+		echo '<i class="fa-duotone fa-solid fa-xmark"></i> ' . t('Show All');
+		echo '</a>';
+	}
+	echo '</span>';
+	echo '</div>';
+	echo '</form>';
+	echo '</div>';
+
+	// Sort Dropdown
+	echo '<div class="col-md-12" style="margin-bottom:15px">';
+	echo '<form method="GET" action="" id="sortForm" style="display:inline-block;margin-right:15px">';
+	echo '<input type="hidden" name="_pluginAction" value="pluginManager_adminDashboard">';
+	if ($searchQuery !== '') {
+		echo '<input type="hidden" name="search" value="' . htmlencode($searchQuery) . '">';
+	}
+	echo '<label for="sortSelect" style="display:inline-block;margin-right:8px;margin-bottom:0;font-weight:normal;">' . t('Sort by:') . '</label>';
+	echo '<select name="sort" id="sortSelect" class="form-control" style="display:inline-block;width:auto" onchange="document.getElementById(\'sortForm\').submit()">';
+	$sortOptions = [
+		'custom' => t('Custom Order'),
+		'alphabetical' => t('Alphabetical'),
+		'author' => t('Author'),
+		'lastUpdated' => t('Last Updated'),
+	];
+	foreach ($sortOptions as $value => $label) {
+		$selected = ($value === $currentSort) ? ' selected' : '';
+		echo '<option value="' . htmlencode($value) . '"' . $selected . '>' . htmlencode($label) . '</option>';
+	}
+	echo '</select>';
+	echo '</form>';
+
+	// Compact View Toggle
+	echo '<label style="display:inline-block;margin-bottom:0;font-weight:normal;cursor:pointer">';
+	echo '<input type="checkbox" id="compactViewToggle" ' . ($settings['compactView'] ? 'checked' : '') . '> ';
+	echo t('Compact View');
+	echo '</label>';
+	echo '</div>';
+
+	// Stats Cards
+	echo '<div class="col-md-3">';
+	echo '<div class="panel panel-default">';
+	echo '<div class="panel-body text-center">';
+	echo '<h3 style="margin-top:0">' . $stats['total'] . '</h3>';
+	echo '<p style="margin-bottom:0">' . t('Total Plugins') . '</p>';
+	echo '</div></div></div>';
+
+	echo '<div class="col-md-3">';
+	echo '<div class="panel panel-success">';
+	echo '<div class="panel-body text-center">';
+	echo '<h3 style="margin-top:0">' . $stats['active'] . '</h3>';
+	echo '<p style="margin-bottom:0">' . t('Active') . '</p>';
+	echo '</div></div></div>';
+
+	echo '<div class="col-md-3">';
+	echo '<div class="panel panel-default">';
+	echo '<div class="panel-body text-center">';
+	echo '<h3 style="margin-top:0">' . $stats['inactive'] . '</h3>';
+	echo '<p style="margin-bottom:0">' . t('Inactive') . '</p>';
+	echo '</div></div></div>';
+
+	echo '<div class="col-md-3">';
+	echo '<div class="panel panel-info">';
+	echo '<div class="panel-body text-center">';
+	echo '<h3 style="margin-top:0">' . $stats['utility'] . '</h3>';
+	echo '<p style="margin-bottom:0">' . t('Utility Plugins') . '</p>';
+	echo '</div></div></div>';
+
+	echo '</div>'; // end stats row
+
+	// Filter plugins based on settings
+	$displayPlugins = $allPlugins;
+
+	// Remove inactive if setting disabled
 	if (!$settings['showInactivePlugins']) {
-		$plugins = array_filter($plugins, function ($p) {
-			return $p['data']['isActive'];
+		$displayPlugins = array_filter($displayPlugins, function ($plugin) {
+			return $plugin['isActive'];
 		});
 	}
 
+	// Remove system if setting disabled
 	if (!$settings['showSystemPlugins']) {
-		$plugins = array_filter($plugins, function ($p) {
-			return !$p['data']['isSystemPlugin'];
+		$displayPlugins = array_filter($displayPlugins, function ($plugin) {
+			return !$plugin['isSystem'];
 		});
 	}
 
-	// Group by status if enabled
-	if ($settings['groupByStatus']) {
-		$activePlugins = array_filter($plugins, function ($p) {
-			return $p['data']['isActive'];
-		});
-		$inactivePlugins = array_filter($plugins, function ($p) {
-			return !$p['data']['isActive'];
-		});
+	// Sort plugins
+	$displayPlugins = pluginManager_sortPlugins($displayPlugins, $currentSort, $settings['customSortOrder']);
+
+	// Separate favorites if any
+	$separated = pluginManager_separateFavorites($displayPlugins, $settings['favorites']);
+	$favorites = $separated['favorites'];
+	$others = $separated['others'];
+
+	// Render favorites section if any
+	if (!empty($favorites)) {
+		echo '<div class="separator"><div><i class="fa-duotone fa-solid fa-star"></i> ' . t('Favorite Plugins') . '</div></div>';
+		echo '<div id="favoritePlugins" class="row plugin-grid">';
+		foreach ($favorites as $path => $plugin) {
+			pluginManager_renderPluginCard($plugin, $updates, $settings, $searchQuery);
+		}
+		echo '</div>';
 	}
-	?>
 
-	<style>
-		/* Screen reader only class */
-		.sr-only {
-			position: absolute;
-			width: 1px;
-			height: 1px;
-			padding: 0;
-			margin: -1px;
-			overflow: hidden;
-			clip: rect(0, 0, 0, 0);
-			white-space: nowrap;
-			border-width: 0;
-		}
-		.sr-only-focusable:focus,
-		.sr-only-focusable:active {
-			position: static;
-			width: auto;
-			height: auto;
-			overflow: visible;
-			clip: auto;
-			white-space: normal;
+	// Group plugins or show all together
+	if ($settings['groupByStatus'] || $settings['groupUtilityPlugins']) {
+		$groups = [];
+
+		// Always separate inactive plugins
+		$groups['inactive'] = ['label' => t('Inactive Plugins'), 'plugins' => []];
+
+		if ($settings['groupUtilityPlugins']) {
+			$groups['utility'] = ['label' => t('Utility Plugins'), 'plugins' => []];
+			$groups['configurable'] = ['label' => t('Configurable Plugins'), 'plugins' => []];
+		} else {
+			$groups['active'] = ['label' => t('Active Plugins'), 'plugins' => []];
 		}
 
-		/* Focus indicators */
-		.btn:focus,
-		.plugin-actions .btn:focus,
-		a:focus {
-			outline: 2px solid #0056b3;
-			outline-offset: 2px;
-			box-shadow: 0 0 0 3px rgba(0, 86, 179, 0.25);
-		}
-		.plugin-card:focus-within {
-			box-shadow: 0 0 0 3px rgba(0, 86, 179, 0.25);
-		}
-		@media (prefers-contrast: high) {
-			.btn:focus,
-			a:focus {
-				outline: 3px solid currentColor;
-				outline-offset: 3px;
+		// Categorize plugins
+		foreach ($others as $path => $plugin) {
+			// Inactive plugins always go to inactive group
+			if (!$plugin['isActive']) {
+				$groups['inactive']['plugins'][$path] = $plugin;
+			}
+			// Active plugins grouped by setting
+			elseif ($settings['groupUtilityPlugins']) {
+				if ($plugin['isUtility']) {
+					$groups['utility']['plugins'][$path] = $plugin;
+				} else {
+					$groups['configurable']['plugins'][$path] = $plugin;
+				}
+			} else {
+				$groups['active']['plugins'][$path] = $plugin;
 			}
 		}
 
-		.plugin-grid-row {
-			display: flex;
-			flex-wrap: wrap;
-			margin-left: -15px;
-			margin-right: -15px;
-		}
-		.plugin-grid-col {
-			padding-left: 15px;
-			padding-right: 15px;
-			margin-bottom: 15px;
-			display: flex;
-		}
-		@media (min-width: 768px) {
-			.plugin-grid-col {
-				width: 50%;
+		// Render each group in specific order (inactive always last)
+		$groupOrder = $settings['groupUtilityPlugins']
+			? ['configurable', 'utility', 'inactive']
+			: ['active', 'inactive'];
+
+		foreach ($groupOrder as $groupKey) {
+			if (empty($groups[$groupKey]['plugins'])) {
+				continue;
 			}
-		}
-		@media (min-width: 992px) {
-			.plugin-grid-col {
-				width: 25%;
+
+			$group = $groups[$groupKey];
+			echo '<div class="separator"><div>' . $group['label'] . '</div></div>';
+			echo '<div id="' . htmlencode($groupKey) . 'Plugins" class="row plugin-grid">';
+			foreach ($group['plugins'] as $path => $plugin) {
+				pluginManager_renderPluginCard($plugin, $updates, $settings, $searchQuery);
 			}
+			echo '</div>';
 		}
-		.plugin-card {
-			border: 1px solid #ddd;
-			border-radius: 4px;
-			padding: 12px;
-			background: #fff;
-			width: 100%;
-			display: flex;
-			flex-direction: column;
+	} else {
+		// No grouping - show all together
+		if (!empty($others)) {
+			echo '<div class="separator"><div>' . t('All Plugins') . '</div></div>';
+			echo '<div id="allPlugins" class="row plugin-grid">';
+			foreach ($others as $path => $plugin) {
+				pluginManager_renderPluginCard($plugin, $updates, $settings, $searchQuery);
+			}
+			echo '</div>';
 		}
-		.plugin-card.inactive {
-			opacity: 0.6;
-			background: #f8f9fa;
-		}
-		.plugin-header {
-			margin-bottom: 8px;
-		}
-		.plugin-title {
-			font-size: 14px;
-			font-weight: 600;
-			margin: 0 0 5px 0;
-			line-height: 1.3;
-		}
-		.plugin-meta {
-			font-size: 11px;
-			color: #495057;
-			margin-bottom: 8px;
-		}
-		.plugin-description {
-			margin-bottom: 10px;
-			color: #495057;
-			font-size: 12px;
-			flex-grow: 1;
-			line-height: 1.4;
-		}
-		.plugin-actions {
-			display: flex;
-			flex-wrap: wrap;
-			gap: 4px;
-			margin-top: auto;
-		}
-		.plugin-actions .btn {
-			padding: 4px 8px;
-			font-size: 11px;
-			line-height: 1.3;
-		}
-		.plugin-actions .btn i {
-			font-size: 10px;
-			margin-right: 3px;
-		}
-		.badge-status {
-			display: inline-block;
-			padding: 2px 5px;
-			font-size: 9px;
-			font-weight: 600;
-			border-radius: 3px;
-			text-transform: uppercase;
-			margin-left: 5px;
-		}
-		.badge-active {
-			background-color: #28a745;
-			color: #fff;
-		}
-		.badge-inactive {
-			background-color: #6c757d;
-			color: #fff;
-		}
-		.badge-system {
-			background-color: #007bff;
-			color: #fff;
-		}
-		.badge-update {
-			background-color: #d87400;
-			color: #fff;
-		}
-		.update-notification {
-			background-color: #fff3cd;
-			border: 1px solid #ffc107;
-			border-radius: 4px;
-			padding: 8px 10px;
-			margin-bottom: 8px;
-			font-size: 11px;
-		}
-		.update-notification a {
-			color: #856404;
-			font-weight: 600;
-			text-decoration: underline;
-		}
-	</style>
+	}
 
-	<!-- Welcome message -->
-	<div class="alert alert-info" style="margin-bottom: 20px;">
-		<i class="fa-duotone fa-solid fa-circle-info" aria-hidden="true"></i>
-		<strong><?= t('Welcome to the Plugin Manager Dashboard') ?></strong><br>
-		<?= t('This enhanced dashboard provides centralized control over your CMS plugins. View active plugins, activate or deactivate them, access their settings, and manage all your extensions from one place. You can customize the display via the Plugin Manager settings - toggle visibility of inactive plugins, system plugins, and grouping preferences.') ?>
-	</div>
+	// Empty state
+	if (empty($favorites) && empty($others)) {
+		echo '<div class="alert alert-info" role="alert">';
+		if ($searchQuery !== '') {
+			echo '<i class="fa-duotone fa-solid fa-magnifying-glass"></i> ';
+			echo t('No plugins match your search.');
+		} else {
+			echo t('No plugins to display with current filter settings.');
+		}
+		echo '</div>';
+	}
 
-	<!-- Statistics Cards -->
-	<div class="row g-3 mb-4">
-		<div class="col-6 col-lg-3">
-			<div class="border rounded-3 p-3 h-100 text-center">
-				<div class="text-uppercase small fw-semibold mb-3"><?= t('Total Plugins') ?></div>
-				<div class="fs-2 fw-bold" style="color:#138496"><?= $stats['total'] ?></div>
-			</div>
-		</div>
-		<div class="col-6 col-lg-3">
-			<div class="border rounded-3 p-3 h-100 text-center">
-				<div class="text-uppercase small fw-semibold mb-3"><?= t('Active') ?></div>
-				<div class="fs-2 fw-bold" style="color:#28a745"><?= $stats['active'] ?></div>
-			</div>
-		</div>
-		<div class="col-6 col-lg-3">
-			<div class="border rounded-3 p-3 h-100 text-center">
-				<div class="text-uppercase small fw-semibold mb-3"><?= t('Inactive') ?></div>
-				<div class="fs-2 fw-bold" style="color:#6c757d"><?= $stats['inactive'] ?></div>
-			</div>
-		</div>
-		<div class="col-6 col-lg-3">
-			<div class="border rounded-3 p-3 h-100 text-center">
-				<div class="text-uppercase small fw-semibold mb-3"><?= t('System') ?></div>
-				<div class="fs-2 fw-bold" style="color:#0275d8"><?= $stats['system'] ?></div>
-			</div>
-		</div>
-	</div>
+	// Drag-and-drop JavaScript (only for custom sort)
+	if ($currentSort === 'custom') {
+		pluginManager_renderSortableScript();
+	}
 
-	<?php if ($settings['groupByStatus']): ?>
-		<!-- Active Plugins Section -->
-		<?php if (!empty($activePlugins)): ?>
-			<h3 style="margin-top: 30px; margin-bottom: 15px;">
-				<i class="fa-duotone fa-solid fa-circle-check text-success" aria-hidden="true"></i>
-				<?= t('Active Plugins') ?>
-			</h3>
-			<div class="plugin-grid-row">
-			<?php foreach ($activePlugins as $plugin): ?>
-				<div class="plugin-grid-col" data-plugin-path="<?= htmlencode($plugin['path']) ?>">
-					<?php pluginManager_renderPluginCard($plugin, $updateInfo); ?>
-				</div>
-			<?php endforeach; ?>
-			</div>
-		<?php endif; ?>
+	// Compact view toggle JavaScript
+	pluginManager_renderCompactViewScript();
+}
 
-		<!-- Inactive Plugins Section -->
-		<?php if (!empty($inactivePlugins) && $settings['showInactivePlugins']): ?>
-			<h3 style="margin-top: 30px; margin-bottom: 15px;">
-				<i class="fa-duotone fa-solid fa-circle-xmark text-danger" aria-hidden="true"></i>
-				<?= t('Inactive Plugins') ?>
-			</h3>
-			<div class="plugin-grid-row">
-			<?php foreach ($inactivePlugins as $plugin): ?>
-				<div class="plugin-grid-col" data-plugin-path="<?= htmlencode($plugin['path']) ?>">
-					<?php pluginManager_renderPluginCard($plugin, $updateInfo); ?>
-				</div>
-			<?php endforeach; ?>
-			</div>
-		<?php endif; ?>
-	<?php else: ?>
-		<!-- All Plugins (ungrouped) -->
-		<h3 style="margin-top: 30px; margin-bottom: 15px;">
-			<i class="fa-duotone fa-solid fa-puzzle-piece" aria-hidden="true"></i>
-			<?= t('All Plugins') ?>
-		</h3>
-		<div class="plugin-grid-row">
-		<?php foreach ($plugins as $plugin): ?>
-			<div class="plugin-grid-col" data-plugin-path="<?= htmlencode($plugin['path']) ?>">
-				<?php pluginManager_renderPluginCard($plugin, $updateInfo); ?>
-			</div>
-		<?php endforeach; ?>
-		</div>
-	<?php endif; ?>
+/**
+ * Render individual plugin card
+ *
+ * @param array $plugin Plugin data
+ * @param array $updates Available updates
+ * @param array $settings Plugin settings
+ * @param string $searchQuery Search query for highlighting
+ * @return void
+ */
+function pluginManager_renderPluginCard(array $plugin, array $updates, array $settings, string $searchQuery = ''): void
+{
+	$compactClass = $settings['compactView'] ? ' compact-card' : '';
+	$isFavorite = pluginManager_isFavorite($plugin['path'], $settings['favorites']);
 
-	<?php if (empty($plugins)): ?>
-		<div class="alert alert-warning">
-			<i class="fa-duotone fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
-			<?= t('No plugins found matching your filter criteria.') ?>
-		</div>
-	<?php endif; ?>
+	echo '<div class="col-lg-3 col-md-4 col-sm-6 plugin-card-wrapper' . $compactClass . '" data-plugin-path="' . htmlencode($plugin['path']) . '" style="display:flex;margin-bottom:20px">';
+	echo '<div class="panel panel-default plugin-card" style="display:flex;flex-direction:column;height:100%;width:100%;margin-bottom:0">';
 
-	<!-- Footer Info -->
-	<?php if ($CURRENT_USER['isAdmin']): ?>
-		<div class="alert alert-info" style="margin-top: 30px;">
-			<strong><?= t('Administrators:') ?></strong>
-			<?= t('This dashboard features kanban-style drag-and-drop organization. Click and drag any plugin card to reorder them to your preference, or use keyboard navigation (Alt+Arrow keys to move focused plugin). Your custom sort order will be saved automatically and persist across sessions. Customize additional display options via the Plugin Manager settings.') ?>
-		</div>
-	<?php endif; ?>
+	// Card Header with Status Badge
+	echo '<div class="panel-heading" style="position:relative">';
 
-	<!-- Drag and Drop JavaScript -->
+	// Favorite Star (top right)
+	echo '<button type="button" class="favorite-toggle" data-plugin-path="' . htmlencode($plugin['path']) . '" style="position:absolute;top:8px;right:8px;background:none;border:none;font-size:18px;cursor:pointer;padding:0;line-height:1;color:' . ($isFavorite ? '#f39c12' : '#ccc') . '" title="' . ($isFavorite ? t('Remove from favorites') : t('Add to favorites')) . '" aria-label="' . ($isFavorite ? t('Remove from favorites') : t('Add to favorites')) . '">';
+	echo '<i class="fa-duotone fa-solid fa-star"></i>';
+	echo '</button>';
+
+	echo '<h3 class="panel-title" style="padding-right:30px">';
+	echo pluginManager_highlightSearch($plugin['name'], $searchQuery);
+
+	// Description tooltip icon
+	if ($plugin['description']) {
+		$tooltipId = 'tooltip-' . md5($plugin['path']);
+		echo ' <span class="plugin-description-icon" data-tooltip-id="' . $tooltipId . '" style="cursor:help;color:#999" title="' . htmlencode(strip_tags($plugin['description'])) . '">';
+		echo '<i class="fa fa-circle-question"></i>';
+		echo '</span>';
+	}
+	echo '</h3>';
+
+	// Status badges
+	echo '<div style="margin-top:5px">';
+	if ($plugin['isActive']) {
+		echo '<span class="label label-success">' . t('Active') . '</span> ';
+	} else {
+		echo '<span class="label label-default">' . t('Inactive') . '</span> ';
+	}
+
+	if ($plugin['isSystem']) {
+		echo '<span class="label label-info">' . t('System') . '</span> ';
+	}
+
+	if ($plugin['isUtility']) {
+		echo '<span class="label label-warning">' . t('Utility') . '</span> ';
+	}
+
+	// Update badge
+	if (isset($updates[$plugin['path']])) {
+		$update = $updates[$plugin['path']];
+		echo '<span class="label label-primary" title="' . t('Update available') . '">';
+		echo '<i class="fa-duotone fa-solid fa-arrow-up"></i> ';
+		echo t('Update') . ' ' . htmlencode($update['availableVersion']);
+		echo '</span>';
+	}
+	echo '</div>';
+
+	echo '</div>'; // end panel-heading
+
+	// Card Body
+	echo '<div class="panel-body plugin-card-body" style="display:flex;flex-direction:column;flex:1">';
+
+	// Version and Author
+	echo '<p style="margin-bottom:8px;font-size:13px;color:#666">';
+	if ($plugin['version']) {
+		echo '<strong>' . t('Version:') . '</strong> ' . htmlencode($plugin['version']) . '<br>';
+	}
+	if ($plugin['author']) {
+		echo '<strong>' . t('Author:') . '</strong> ';
+		if ($plugin['authorUri']) {
+			echo '<a href="' . htmlencode($plugin['authorUri']) . '" target="_blank" rel="noopener">';
+			echo pluginManager_highlightSearch($plugin['author'], $searchQuery);
+			echo ' <span class="sr-only">' . t('(opens in new tab)') . '</span></a>';
+		} else {
+			echo pluginManager_highlightSearch($plugin['author'], $searchQuery);
+		}
+		echo '<br>';
+	}
+	if ($plugin['lastModified']) {
+		echo '<strong>' . t('Last Modified:') . '</strong> ' . date('M j, Y', $plugin['lastModified']);
+	}
+	echo '</p>';
+
+	// Spacer to push buttons to bottom
+	echo '<div style="flex:1"></div>';
+
+	// Action buttons
+	echo '<div class="btn-group btn-group-justified" role="group">';
+
+	if ($plugin['isActive']) {
+		// Show first action link for active plugins with actions
+		if (!empty($plugin['actions'])) {
+			echo '<div class="btn-group" role="group">';
+			echo '<a href="?_pluginAction=' . urlencode($plugin['actions'][0]['handler']) . '" class="btn btn-sm btn-primary" data-method="post">'; // posts with the CSRF token, as the CMS's own Plugins menu links do
+			echo htmlencode($plugin['actions'][0]['label']);
+			echo '</a>';
+			echo '</div>';
+		}
+
+		// Deactivate button
+		echo '<div class="btn-group" role="group">';
+		echo '<button type="button" class="btn btn-sm btn-danger deactivate-plugin" data-plugin-path="' . htmlencode($plugin['path']) . '" data-plugin-name="' . htmlencode($plugin['name']) . '">';
+		echo '<i class="fa-duotone fa-solid fa-toggle-off"></i> ' . t('Deactivate');
+		echo '</button>';
+		echo '</div>';
+	} else {
+		// Activate button
+		echo '<div class="btn-group" role="group">';
+		echo '<button type="button" class="btn btn-sm btn-success activate-plugin" data-plugin-path="' . htmlencode($plugin['path']) . '" data-plugin-name="' . htmlencode($plugin['name']) . '">';
+		echo '<i class="fa-duotone fa-solid fa-toggle-on"></i> ' . t('Activate');
+		echo '</button>';
+		echo '</div>';
+	}
+
+	echo '</div>'; // end btn-group-justified
+
+	echo '</div>'; // end panel-body
+	echo '</div>'; // end panel
+	echo '</div>'; // end col
+}
+
+/**
+ * The CMS's CSRF token, taken from the hidden field the CMS prints (3.84 and 4.0 both create it if the session has none).
+ * Plugins don't read $_SESSION['_csrf'] themselves: 4.0 asks them not to.
+ */
+function pluginManager_csrfToken(): string
+{
+	return preg_match('/value="([^"]*)"/', security_getHiddenCsrfTokenField(), $m) ? $m[1] : '';
+}
+
+/**
+ * Render sortable JavaScript for drag-and-drop
+ *
+ * @return void
+ */
+function pluginManager_renderSortableScript(): void
+{
+	// CSRF token for the ajax posts
+	$csrfToken = pluginManager_csrfToken();
+
+?>
+	<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.0/Sortable.min.css">
+	<script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.0/Sortable.min.js"></script>
 	<script>
-	var pluginManagerCsrfToken = <?= json_encode($csrfToken) ?>;
-	</script>
-	<script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/Sortable.min.js"></script>
-	<script>
-	document.addEventListener('DOMContentLoaded', function() {
-		// Make all plugin grid rows sortable
-		const grids = document.querySelectorAll('.plugin-grid-row');
+		(function() {
+			var csrfToken = <?php echo json_encode($csrfToken); ?>;
+			var grids = document.querySelectorAll('.plugin-grid');
 
-		grids.forEach(function(grid) {
-			new Sortable(grid, {
-				animation: 150,
-				handle: '.plugin-card',
-				draggable: '.plugin-grid-col',
-				ghostClass: 'sortable-ghost',
-				chosenClass: 'sortable-chosen',
-				dragClass: 'sortable-drag',
-				onEnd: function(evt) {
-					// Collect all plugin paths in current order
-					const sortOrder = [];
-					document.querySelectorAll('.plugin-grid-col').forEach(function(col) {
-						const path = col.getAttribute('data-plugin-path');
-						if (path) {
-							sortOrder.push(path);
-						}
-					});
+			grids.forEach(function(grid) {
+				new Sortable(grid, {
+					animation: 150,
+					handle: '.panel',
+					ghostClass: 'sortable-ghost',
+					chosenClass: 'sortable-chosen',
+					dragClass: 'sortable-drag',
+					onEnd: function() {
+						saveSortOrder();
+					}
+				});
+			});
 
-					// Save sort order via AJAX
-					const formData = new FormData();
-					formData.append('sortOrder', JSON.stringify(sortOrder));
-					formData.append('_csrf', pluginManagerCsrfToken);
+			function saveSortOrder() {
+				var allCards = document.querySelectorAll('.plugin-card-wrapper');
+				var sortOrder = [];
+				allCards.forEach(function(card) {
+					var path = card.getAttribute('data-plugin-path');
+					if (path) {
+						sortOrder.push(path);
+					}
+				});
 
-					fetch('?_pluginAction=pluginManager_saveSortOrder', {
-						method: 'POST',
-						body: formData
-					})
-					.then(response => response.json())
-					.then(data => {
-						if (data.success) {
-							console.log('Sort order saved successfully');
+				var xhr = new XMLHttpRequest();
+				xhr.open('POST', '?_pluginAction=pluginManager_saveSortOrder', true);
+				xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+				xhr.onreadystatechange = function() {
+					if (xhr.readyState === 4) {
+						if (xhr.status === 200) {
+							console.log('Sort order saved');
 						} else {
-							console.error('Failed to save sort order:', data.error);
+							console.error('Failed to save sort order');
 						}
-					})
-					.catch(error => {
-						console.error('Error saving sort order:', error);
-					});
-				}
-			});
-		});
-
-		// Keyboard navigation for drag-and-drop (Alt+Arrow keys)
-		document.addEventListener('keydown', function(e) {
-			if (!e.altKey) return;
-
-			const focused = document.activeElement;
-			const pluginCol = focused.closest('.plugin-grid-col');
-
-			if (!pluginCol) return;
-
-			let targetCol = null;
-
-			if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-				targetCol = pluginCol.previousElementSibling;
-				if (targetCol) {
-					e.preventDefault();
-					pluginCol.parentNode.insertBefore(pluginCol, targetCol);
-					pluginCol.querySelector('.plugin-card')?.focus();
-					saveSortOrderFromKeyboard();
-				}
-			} else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
-				targetCol = pluginCol.nextElementSibling;
-				if (targetCol) {
-					e.preventDefault();
-					pluginCol.parentNode.insertBefore(targetCol, pluginCol);
-					pluginCol.querySelector('.plugin-card')?.focus();
-					saveSortOrderFromKeyboard();
-				}
+					}
+				};
+				xhr.send('_csrf=' + encodeURIComponent(csrfToken) + '&sortOrder=' + encodeURIComponent(JSON.stringify(sortOrder)));
 			}
-		});
-
-		function saveSortOrderFromKeyboard() {
-			const sortOrder = [];
-			document.querySelectorAll('.plugin-grid-col').forEach(function(col) {
-				const path = col.getAttribute('data-plugin-path');
-				if (path) {
-					sortOrder.push(path);
-				}
-			});
-
-			const formData = new FormData();
-			formData.append('sortOrder', JSON.stringify(sortOrder));
-			formData.append('_csrf', pluginManagerCsrfToken);
-
-			fetch('?_pluginAction=pluginManager_saveSortOrder', {
-				method: 'POST',
-				body: formData
-			})
-			.then(response => response.json())
-			.then(data => {
-				if (data.success) {
-					console.log('Sort order saved successfully (keyboard)');
-				}
-			})
-			.catch(error => {
-				console.error('Error saving sort order:', error);
-			});
-		}
-	});
+		})();
 	</script>
-
 	<style>
-		.plugin-grid-col {
-			cursor: move;
-			cursor: grab;
-		}
-		.plugin-grid-col:active {
-			cursor: grabbing;
-		}
 		.sortable-ghost {
 			opacity: 0.4;
 		}
+
 		.sortable-chosen {
-			opacity: 0.8;
+			cursor: move;
 		}
-		.sortable-drag {
-			opacity: 1;
+
+		.plugin-card {
+			cursor: move;
+		}
+
+		.plugin-grid {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: stretch;
+		}
+
+		.plugin-card-wrapper {
+			display: flex;
+			align-items: stretch;
+		}
+
+		.plugin-card-wrapper .panel {
+			width: 100%;
 		}
 	</style>
-
-	<?php
+<?php
 }
 
 /**
- * Render a single plugin card
+ * Render compact view toggle JavaScript
  *
- * @param array $plugin Plugin data with actions
- * @param array $updateInfo Update check results
+ * @return void
  */
-function pluginManager_renderPluginCard(array $plugin, array $updateInfo = []): void
+function pluginManager_renderCompactViewScript(): void
 {
-	$data = $plugin['data'];
-	$actions = $plugin['actions'];
-	$isActive = $data['isActive'];
-	$isSystem = $data['isSystemPlugin'];
+	// CSRF token for the ajax posts
+	$csrfToken = pluginManager_csrfToken();
+?>
+	<script>
+		(function() {
+			var csrfToken = <?php echo json_encode($csrfToken); ?>;
+			var toggle = document.getElementById('compactViewToggle');
+			if (toggle) {
+				toggle.addEventListener('change', function() {
+					var xhr = new XMLHttpRequest();
+					xhr.open('POST', '?_pluginAction=pluginManager_toggleCompactView', true);
+					xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+					xhr.onreadystatechange = function() {
+						if (xhr.readyState === 4) {
+							if (xhr.status === 200) {
+								location.reload();
+							}
+						}
+					};
+					xhr.send('_csrf=' + encodeURIComponent(csrfToken) + '&compactView=' + (toggle.checked ? '1' : '0'));
+				});
+			}
 
-	// Check if update is available
-	$updateAvailable = pluginManager_getPluginUpdate($data['name'], $updateInfo);
-	?>
+			// Favorite toggle handlers
+			var favoriteToggles = document.querySelectorAll('.favorite-toggle');
+			favoriteToggles.forEach(function(btn) {
+				btn.addEventListener('click', function(e) {
+					e.preventDefault();
+					var pluginPath = this.getAttribute('data-plugin-path');
+					var xhr = new XMLHttpRequest();
+					xhr.open('POST', '?_pluginAction=pluginManager_toggleFavoriteAjax', true);
+					xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+					xhr.onreadystatechange = function() {
+						if (xhr.readyState === 4) {
+							if (xhr.status === 200) {
+								location.reload();
+							}
+						}
+					};
+					xhr.send('_csrf=' + encodeURIComponent(csrfToken) + '&pluginPath=' + encodeURIComponent(pluginPath));
+				});
+			});
 
-	<div class="plugin-card <?= !$isActive ? 'inactive' : '' ?>" tabindex="0" role="article" aria-label="<?= htmlencode($data['name']) ?> plugin">
-		<div class="plugin-header">
-			<div>
-				<h4 class="plugin-title">
-					<?= htmlencode($data['name']) ?>
-					<?php if ($isActive): ?>
-						<span class="badge-status badge-active"><?= t('Active') ?></span>
-					<?php else: ?>
-						<span class="badge-status badge-inactive"><?= t('Inactive') ?></span>
-					<?php endif; ?>
-					<?php if ($isSystem): ?>
-						<span class="badge-status badge-system"><?= t('System') ?></span>
-					<?php endif; ?>
-					<?php if ($updateAvailable): ?>
-						<span class="badge-status badge-update"><?= t('Update') ?></span>
-					<?php endif; ?>
-				</h4>
-				<div class="plugin-meta">
-					<?= t('Version') ?>: <?= htmlencode($data['version']) ?>
-					<?php if ($updateAvailable): ?>
-						<span style="color: #ff9800; font-weight: 600;">→ <?= htmlencode($updateAvailable['availableVersion']) ?></span>
-					<?php endif; ?>
-					<?php if (!empty($data['author'])): ?>
-						| <?= t('by') ?> <?= htmlencode($data['author']) ?>
-					<?php endif; ?>
-				</div>
-			</div>
-		</div>
+			// Activate/Deactivate handlers
+			var activateBtns = document.querySelectorAll('.activate-plugin');
+			activateBtns.forEach(function(btn) {
+				btn.addEventListener('click', function() {
+					var pluginPath = this.getAttribute('data-plugin-path');
+					var pluginName = this.getAttribute('data-plugin-name');
+					if (confirm(<?php echo json_encode(t('Activate plugin:')); ?> + ' ' + pluginName + '?')) {
+						redirectWithPost(location.pathname, {_pluginAction: 'pluginManager_activatePlugin', pluginPath: pluginPath}); // the CMS adds the _csrf token
+					}
+				});
+			});
 
-		<?php if ($updateAvailable): ?>
-			<div class="update-notification">
-				<i class="fa-duotone fa-solid fa-circle-arrow-up" aria-hidden="true"></i>
-				<strong><?= t('Update available') ?>:</strong>
-				v<?= htmlencode($updateAvailable['availableVersion']) ?> (<?= htmlencode($updateAvailable['updateDate']) ?>)
-				<?php if (!empty($updateAvailable['link'])): ?>
-					- <a href="<?= htmlencode($updateAvailable['link']) ?>" target="_blank" rel="noopener"><?= t('Download') ?></a>
-				<?php endif; ?>
-			</div>
-		<?php endif; ?>
-
-		<?php if (!empty($data['description'])): ?>
-			<div class="plugin-description">
-				<?= htmlencode($data['description']) ?>
-			</div>
-		<?php endif; ?>
-
-		<div class="plugin-actions">
-			<?php if (!$isActive): ?>
-				<a href="?_pluginAction=pluginManager_activatePlugin&file=<?= urlencode($plugin['path']) ?>"
-				   class="btn btn-sm btn-success"
-				   data-method="post">
-					<i class="fa-duotone fa-solid fa-power-off" aria-hidden="true"></i>
-					<?= t('Activate') ?>
-				</a>
-			<?php endif; ?>
-
-			<?php if (!empty($actions)): ?>
-				<?php foreach ($actions as $action): ?>
-					<a href="<?= htmlencode($action['url']) ?>" class="btn btn-sm btn-primary">
-						<i class="fa-duotone fa-solid fa-arrow-right" aria-hidden="true"></i>
-						<?= htmlencode($action['name']) ?>
-					</a>
-				<?php endforeach; ?>
-			<?php endif; ?>
-
-			<?php if ($isActive): ?>
-				<a href="?_pluginAction=pluginManager_deactivatePlugin&file=<?= urlencode($plugin['path']) ?>"
-				   class="btn btn-sm btn-danger"
-				   data-method="post"
-				   onclick="return confirm('<?= t('Are you sure you want to deactivate this plugin?') ?>');">
-					<i class="fa-duotone fa-solid fa-power-off" aria-hidden="true"></i>
-					<?= t('Deactivate') ?>
-				</a>
-			<?php endif; ?>
-		</div>
-	</div>
-
-	<?php
-}
-
-/**
- * Fetch and parse RSS feed for plugin updates
- *
- * @param string $feedUrl RSS feed URL
- * @return array Array of available plugins with versions
- */
-function pluginManager_fetchRSSFeed(string $feedUrl): array
-{
-	$availablePlugins = [];
-
-	// Fetch RSS feed with timeout
-	$context = stream_context_create([
-		'http' => [
-			'timeout' => 10,
-			'user_agent' => 'CMS Builder Plugin Manager/1.0',
-		],
-	]);
-
-	$rssContent = @file_get_contents($feedUrl, false, $context);
-	if (!$rssContent) {
-		return $availablePlugins;
-	}
-
-	// Parse XML
-	libxml_use_internal_errors(true);
-	$xml = simplexml_load_string($rssContent);
-	libxml_clear_errors();
-
-	if (!$xml || !isset($xml->channel->item)) {
-		return $availablePlugins;
-	}
-
-	// Extract plugin information from each item
-	foreach ($xml->channel->item as $item) {
-		$title = (string) $item->title;
-
-		// Parse title format: "Plugin Name v1.23 (updated Aug 21, 2025)"
-		if (preg_match('/^(.+?)\s+v([\d.]+(?:\s*BETA)?)\s*\(updated\s+(.+?)\)/i', $title, $matches)) {
-			$pluginName = trim($matches[1]);
-			$version = trim($matches[2]);
-			$updateDate = trim($matches[3]);
-
-			$availablePlugins[$pluginName] = [
-				'name' => $pluginName,
-				'version' => $version,
-				'updateDate' => $updateDate,
-				'link' => (string) $item->link,
-				'description' => (string) $item->description,
-			];
+			var deactivateBtns = document.querySelectorAll('.deactivate-plugin');
+			deactivateBtns.forEach(function(btn) {
+				btn.addEventListener('click', function() {
+					var pluginPath = this.getAttribute('data-plugin-path');
+					var pluginName = this.getAttribute('data-plugin-name');
+					if (confirm(<?php echo json_encode(t('Deactivate plugin:')); ?> + ' ' + pluginName + '?')) {
+						redirectWithPost(location.pathname, {_pluginAction: 'pluginManager_deactivatePlugin', pluginPath: pluginPath}); // the CMS adds the _csrf token
+					}
+				});
+			});
+		})();
+	</script>
+	<style>
+		.compact-card .plugin-description {
+			display: none;
 		}
+
+		.compact-card .panel-body {
+			padding: 10px 15px;
+		}
+	</style>
+<?php
+}
+
+/**
+ * Save sort order (AJAX handler)
+ *
+ * @return void
+ */
+function pluginManager_saveSortOrder(): void
+{
+	// Check CSRF
+	security_dieOnInvalidCsrfToken();
+
+	// Check admin access
+	if (!isAdmin()) {
+		die(json_encode(['error' => 'Unauthorized']));
 	}
 
-	return $availablePlugins;
+	$sortOrder = json_decode($_POST['sortOrder'] ?? '[]', true);
+	if (!is_array($sortOrder)) {
+		die(json_encode(['error' => 'Invalid sort order']));
+	}
+
+	$settings = pluginManager_loadSettings();
+	$settings['customSortOrder'] = $sortOrder;
+
+	if (pluginManager_saveSettings($settings)) {
+		die(json_encode(['success' => true]));
+	} else {
+		die(json_encode(['error' => 'Failed to save']));
+	}
+}
+
+/**
+ * Toggle compact view (AJAX handler)
+ *
+ * @return void
+ */
+function pluginManager_toggleCompactView(): void
+{
+	security_dieOnInvalidCsrfToken();
+
+	$settings = pluginManager_loadSettings();
+	$settings['compactView'] = ($_POST['compactView'] ?? '0') === '1';
+
+	if (pluginManager_saveSettings($settings)) {
+		die(json_encode(['success' => true]));
+	} else {
+		die(json_encode(['error' => 'Failed to save']));
+	}
+}
+
+/**
+ * Toggle favorite (AJAX handler)
+ *
+ * @return void
+ */
+function pluginManager_toggleFavoriteAjax(): void
+{
+	security_dieOnInvalidCsrfToken();
+
+	$pluginPath = $_POST['pluginPath'] ?? '';
+	if (!$pluginPath) {
+		die(json_encode(['error' => 'Invalid plugin path']));
+	}
+
+	$settings = pluginManager_loadSettings();
+	$settings['favorites'] = pluginManager_toggleFavorite($pluginPath, $settings['favorites']);
+
+	if (pluginManager_saveSettings($settings)) {
+		die(json_encode(['success' => true]));
+	} else {
+		die(json_encode(['error' => 'Failed to save']));
+	}
+}
+
+/**
+ * Activate plugin handler
+ *
+ * @return void
+ */
+function pluginManager_activatePlugin(): void
+{
+	security_dieOnInvalidCsrfToken();
+
+	$pluginPath = $_POST['pluginPath'] ?? '';
+	if (!$pluginPath) {
+		alert(t('Invalid plugin path'));
+		redirectBrowserToURL('?_pluginAction=pluginManager_adminDashboard');
+		return;
+	}
+
+	// Activate the plugin
+	activatePlugin($pluginPath);
+
+	notice(t('Plugin activated successfully'));
+	redirectBrowserToURL('?_pluginAction=pluginManager_adminDashboard');
+}
+
+/**
+ * Deactivate plugin handler
+ *
+ * @return void
+ */
+function pluginManager_deactivatePlugin(): void
+{
+	security_dieOnInvalidCsrfToken();
+
+	$pluginPath = $_POST['pluginPath'] ?? '';
+	if (!$pluginPath) {
+		alert(t('Invalid plugin path'));
+		redirectBrowserToURL('?_pluginAction=pluginManager_adminDashboard');
+		return;
+	}
+
+	// Deactivate the plugin
+	deactivatePlugin($pluginPath);
+
+	notice(t('Plugin deactivated successfully'));
+	redirectBrowserToURL('?_pluginAction=pluginManager_adminDashboard');
 }
 
 /**
  * Check for plugin updates from RSS feeds
  *
- * @param bool $forceCheck Force check even if within interval
- * @return array Update information
+ * @return array Updates array [pluginPath => ['currentVersion' => ..., 'availableVersion' => ...]]
  */
-function pluginManager_checkForUpdates(bool $forceCheck = false): array
+function pluginManager_checkForUpdates(): array
 {
-	$settings = pluginManager_loadSettings();
+	$cacheFile = __DIR__ . '/pluginManager_updates_cache.json';
+	$cacheExpiry = 24 * 60 * 60; // 24 hours
 
-	// Check if updates are enabled
-	if (!$settings['checkForUpdates']) {
-		return ['updates' => [], 'lastCheck' => 0];
-	}
-
-	// Check if we should skip (within interval)
-	$now = time();
-	if (!$forceCheck && ($now - $settings['lastUpdateCheck']) < $settings['updateCheckInterval']) {
-		// Load cached results
-		$cacheFile = __DIR__ . '/pluginManager_updates_cache.json';
-		if (file_exists($cacheFile)) {
-			$cached = json_decode(file_get_contents($cacheFile), true);
-			if ($cached) {
-				// Re-validate cached updates against current installed versions
-				// This fixes the bug where update badge persists after updating a plugin
-				$cached = pluginManager_validateCachedUpdates($cached);
-				return $cached;
+	// Check cache
+	if (file_exists($cacheFile)) {
+		$cacheData = json_decode(file_get_contents($cacheFile), true);
+		if (is_array($cacheData) && isset($cacheData['timestamp'])) {
+			if ((time() - $cacheData['timestamp']) < $cacheExpiry) {
+				// Validate cached updates against current versions
+				return pluginManager_validateCachedUpdates($cacheData['updates'] ?? []);
 			}
-			return ['updates' => [], 'lastCheck' => $settings['lastUpdateCheck']];
 		}
 	}
 
-	// Fetch from both RSS feeds
+	$updates = [];
+	$currentPlugins = pluginManager_getPluginsWithActions();
+
+	// RSS feed URLs
 	$feeds = [
-		'https://interactivetools.com/plugins/rss.php',
-		'https://public.sagentic.dev/plugins/rss.php',
+		'https://www.interactivetools.com/rss-library.php',
 	];
 
-	$availablePlugins = [];
 	foreach ($feeds as $feedUrl) {
 		$feedPlugins = pluginManager_fetchRSSFeed($feedUrl);
-		$availablePlugins = array_merge($availablePlugins, $feedPlugins);
-	}
-
-	// Get installed plugins
-	$installedPlugins = getPluginList(false);
-
-	// Compare versions
-	$updates = [];
-	foreach ($installedPlugins as $pluginData) {
-		$installedName = $pluginData['name'];
-		$installedVersion = $pluginData['version'];
-
-		// Check if this plugin exists in available updates
-		if (isset($availablePlugins[$installedName])) {
-			$availableVersion = $availablePlugins[$installedName]['version'];
-
-			// Compare versions
-			if (version_compare($availableVersion, $installedVersion, '>')) {
-				$updates[$installedName] = [
-					'currentVersion' => $installedVersion,
-					'availableVersion' => $availableVersion,
-					'link' => $availablePlugins[$installedName]['link'],
-					'updateDate' => $availablePlugins[$installedName]['updateDate'],
-				];
+		foreach ($feedPlugins as $pluginName => $feedVersion) {
+			// Find matching plugin by name
+			foreach ($currentPlugins as $path => $plugin) {
+				if (strcasecmp($plugin['name'], $pluginName) === 0) {
+					$currentVersion = $plugin['version'];
+					if (version_compare($feedVersion, $currentVersion, '>')) {
+						$updates[$path] = [
+							'currentVersion' => $currentVersion,
+							'availableVersion' => $feedVersion,
+						];
+					}
+					break;
+				}
 			}
 		}
 	}
 
-	// Update last check time
-	$settings['lastUpdateCheck'] = $now;
-	pluginManager_saveSettings($settings);
+	// Save to cache
+	file_put_contents($cacheFile, json_encode([
+		'timestamp' => time(),
+		'updates' => $updates,
+	], JSON_PRETTY_PRINT));
 
-	// Cache results
-	$result = ['updates' => $updates, 'lastCheck' => $now];
-	$cacheFile = __DIR__ . '/pluginManager_updates_cache.json';
-	file_put_contents($cacheFile, json_encode($result, JSON_PRETTY_PRINT));
-
-	return $result;
+	return $updates;
 }
 
 /**
- * Get update information for a specific plugin
+ * Validate cached updates against current installed versions
  *
- * @param string $pluginName Plugin name
- * @param array $updateInfo Update check results
- * @return array|null Update info or null if no update
+ * @param array $cachedUpdates Cached updates array
+ * @return array Validated updates (removes stale entries)
  */
-function pluginManager_getPluginUpdate(string $pluginName, array $updateInfo): ?array
+function pluginManager_validateCachedUpdates(array $cachedUpdates): array
 {
-	return $updateInfo['updates'][$pluginName] ?? null;
-}
-
-/**
- * Validate cached update results against current installed versions
- *
- * This fixes the bug where update badges persist after a plugin has been updated.
- * The cache stores the installed version at the time of the check, but the user
- * may have updated the plugin since then. This function re-validates each cached
- * update against the current installed version.
- *
- * @param array $cached Cached update results
- * @return array Validated update results with stale entries removed
- */
-function pluginManager_validateCachedUpdates(array $cached): array
-{
-	if (empty($cached['updates'])) {
-		return $cached;
-	}
-
-	// Get current installed plugins
-	$installedPlugins = getPluginList(false);
-
-	// Build a map of plugin name to current version
-	$currentVersions = [];
-	foreach ($installedPlugins as $pluginData) {
-		$currentVersions[$pluginData['name']] = $pluginData['version'];
-	}
-
-	// Filter out updates that are no longer valid
+	$currentPlugins = pluginManager_getPluginsWithActions();
 	$validUpdates = [];
-	foreach ($cached['updates'] as $pluginName => $updateInfo) {
-		// Check if the plugin is still installed
-		if (!isset($currentVersions[$pluginName])) {
-			continue;
+
+	foreach ($cachedUpdates as $path => $updateInfo) {
+		if (!isset($currentPlugins[$path])) {
+			continue; // Plugin no longer exists
 		}
 
-		$currentVersion = $currentVersions[$pluginName];
-		$availableVersion = $updateInfo['availableVersion'];
+		$currentVersion = $currentPlugins[$path]['version'];
+		$availableVersion = $updateInfo['availableVersion'] ?? '';
 
-		// Only keep update if available version is still greater than current version
+		// Only keep update if available version is still newer than current
 		if (version_compare($availableVersion, $currentVersion, '>')) {
-			// Update the currentVersion in cache to reflect actual installed version
-			$updateInfo['currentVersion'] = $currentVersion;
-			$validUpdates[$pluginName] = $updateInfo;
+			$validUpdates[$path] = $updateInfo;
 		}
 	}
 
-	$cached['updates'] = $validUpdates;
-	return $cached;
+	return $validUpdates;
 }
 
 /**
- * Sort plugins according to custom sort order
+ * Fetch and parse RSS feed for plugin versions
  *
- * @param array $plugins Array of plugins with their data
- * @param array $sortOrder Array of plugin paths in desired order
- * @return array Sorted plugins array
+ * @param string $feedUrl RSS feed URL
+ * @return array Plugin versions [pluginName => version]
  */
-function pluginManager_sortPlugins(array $plugins, array $sortOrder): array
+function pluginManager_fetchRSSFeed(string $feedUrl): array
 {
-	if (empty($sortOrder)) {
+	$plugins = [];
+
+	if (!ini_get('allow_url_fopen')) {
 		return $plugins;
 	}
 
-	// Create a map of plugin path to plugin data
-	$pluginMap = [];
-	foreach ($plugins as $plugin) {
-		$pluginMap[$plugin['path']] = $plugin;
-	}
-
-	// Build sorted array based on sortOrder
-	$sorted = [];
-	foreach ($sortOrder as $path) {
-		if (isset($pluginMap[$path])) {
-			$sorted[] = $pluginMap[$path];
-			unset($pluginMap[$path]);
+	try {
+		$rssContent = @file_get_contents($feedUrl);
+		if ($rssContent === false) {
+			return $plugins;
 		}
+
+		$xml = @simplexml_load_string($rssContent);
+		if ($xml === false) {
+			return $plugins;
+		}
+
+		foreach ($xml->channel->item as $item) {
+			$title = (string)$item->title;
+			$description = (string)$item->description;
+
+			// Parse version from description (format: "Version: X.XX")
+			if (preg_match('/Version:\s*([0-9.]+)/i', $description, $matches)) {
+				$version = $matches[1];
+				$plugins[$title] = $version;
+			}
+		}
+	} catch (Exception $e) {
+		// Silently fail
 	}
 
-	// Append any plugins not in sort order at the end
-	foreach ($pluginMap as $plugin) {
-		$sorted[] = $plugin;
-	}
-
-	return $sorted;
-}
-
-/**
- * Save plugin sort order via AJAX
- */
-function pluginManager_saveSortOrder(): void
-{
-	// CSRF protection
-	security_dieOnInvalidCsrfToken();
-
-	global $CURRENT_USER;
-
-	// Security check - admins only
-	if (!$CURRENT_USER['isAdmin']) {
-		http_response_code(403);
-		echo json_encode(['success' => false, 'error' => 'Unauthorized']);
-		exit;
-	}
-
-	// Get sort order from POST (it's JSON encoded)
-	$sortOrderJson = $_POST['sortOrder'] ?? '[]';
-	$sortOrder = json_decode($sortOrderJson, true);
-
-	if (!is_array($sortOrder)) {
-		http_response_code(400);
-		echo json_encode(['success' => false, 'error' => 'Invalid sort order']);
-		exit;
-	}
-
-	// Validate that sort order contains valid plugin paths
-	$validPlugins = getPluginList(false);
-	$validPaths = array_keys($validPlugins);
-	$sortOrder = array_filter($sortOrder, function($path) use ($validPaths) {
-		return in_array($path, $validPaths);
-	});
-
-	// Load current settings
-	$settings = pluginManager_loadSettings();
-	$settings['pluginSortOrder'] = $sortOrder;
-
-	// Save settings
-	if (pluginManager_saveSettings($settings)) {
-		echo json_encode(['success' => true, 'sortOrder' => $sortOrder]);
-	} else {
-		http_response_code(500);
-		echo json_encode(['success' => false, 'error' => 'Failed to save settings']);
-	}
-	exit;
-}
-
-/**
- * Custom plugin activation handler that redirects back to Plugin Manager
- */
-function pluginManager_activatePlugin(): void
-{
-	// Security checks
-	security_dieUnlessPostForm();
-	security_dieUnlessInternalReferer();
-	security_dieOnInvalidCsrfToken();
-
-	// Activate the plugin
-	$file = request('file');
-	activatePlugin($file);
-
-	// Redirect back to Plugin Manager dashboard
-	redirectBrowserToURL('?_pluginAction=pluginManager_adminDashboard', true);
-}
-
-/**
- * Custom plugin deactivation handler that redirects back to Plugin Manager
- */
-function pluginManager_deactivatePlugin(): void
-{
-	// Security checks
-	security_dieUnlessPostForm();
-	security_dieUnlessInternalReferer();
-	security_dieOnInvalidCsrfToken();
-
-	// Deactivate the plugin
-	$file = request('file');
-	deactivatePlugin($file);
-
-	// Redirect back to Plugin Manager dashboard
-	redirectBrowserToURL('?_pluginAction=pluginManager_adminDashboard', true);
+	return $plugins;
 }

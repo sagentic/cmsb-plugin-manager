@@ -1,5 +1,92 @@
 # Changelog
 
+## Version 2.00 (2026-01-26, updated 2026-12-07)
+
+### CMS Builder 4.0 and fleet release (2026-12-07)
+
+-   **CMS Builder 4.0**: plugin actions post the CSRF token; read-only pages register with `allowGetWithParams`; the
+    Plugins-menu links of other plugins come from the `plugin_actions` hook (4.0 removed `$GLOBALS['PLUGIN_ACTION_MENU_LINKS']`).
+    Works on 3.84 too
+-   **CSRF token**: taken from the CMS's hidden field instead of reading the session directly, so the sort, favorite and
+    compact-view saves work even before the CMS has made a token
+-   **Update check**: reads the Interactive Tools feed only (the Sagentic feed address never existed)
+-   **Icons**: no hand-written `aria-hidden` (the FontAwesome kit adds it)
+
+### Major Feature Release - Enhanced Search, Sorting & Organization
+
+**New Search Features:**
+-   **Plugin Search**: Search across plugin names, descriptions, authors, and versions
+-   **Search Highlighting**: Matching text highlighted in yellow for easy identification
+-   **Show All Button**: Quick reset button to clear search and return to full plugin list
+-   **Persistent Search**: Search query maintained when changing sort order
+
+**New Sorting Features:**
+-   **Multiple Sort Methods**: Sort by Custom Order (drag & drop), Alphabetical, Author, or Last Updated
+-   **Temporary Sort Override**: Change sort order temporarily via dropdown without affecting saved preference
+-   **Permanent Sort Setting**: Set default sort order in Settings page
+-   **Smart Grouping**: Sorting respects group settings (Active/Inactive and Utility plugin groups)
+-   **Last Modified Display**: All plugin cards now show last modification date
+
+**Favorites System:**
+-   **Star Favorites**: Click star icon on any plugin card to mark as favorite
+-   **Favorites Section**: Favorited plugins always appear at top in dedicated section
+-   **Persistent Across Sessions**: Favorite status saved and maintained
+-   **Works With All Sorting**: Favorites remain at top regardless of sort method or grouping
+
+**Utility Plugins Detection:**
+-   **Auto-Detection**: Automatically identifies plugins with no admin pages (only Deactivate button)
+-   **Separate Grouping**: New "Utility Plugins" section groups simple add-on plugins
+-   **Configurable Badge**: Utility plugins display yellow "Utility" badge
+-   **Settings Toggle**: Option to enable/disable utility plugin grouping
+-   **Group Priority**: When enabled, utility grouping takes precedence over status grouping
+
+**Compact View Mode:**
+-   **Toggle Compact View**: New checkbox to hide plugin descriptions
+-   **See More At Once**: Compact mode shows more plugin cards per screen
+-   **Live Toggle**: Change view mode with instant page reload
+-   **Persistent Setting**: Compact view preference saved in settings
+
+**Enhanced Display:**
+-   **Improved Statistics**: Added "Utility Plugins" count to dashboard statistics
+-   **Better Card Layout**: Reorganized plugin cards for better information hierarchy
+-   **Last Modified Dates**: Every plugin now shows when it was last modified
+-   **Enhanced Help Page**: Comprehensive documentation of all new features
+
+**Settings Enhancements:**
+-   Added "Group utility plugins separately" option (default: enabled)
+-   Added "Compact view" option (default: disabled)
+-   Added "Default sort order" dropdown with 4 options (default: Custom Order)
+-   Improved settings descriptions and help text
+-   Better organization of settings page with logical grouping
+
+**User Interface Improvements:**
+-   Search bar prominently positioned at top of dashboard
+-   Sort dropdown with clear labeling
+-   Compact view toggle for quick access
+-   Favorite stars on every plugin card
+-   Real-time highlighting of search matches
+-   Statistics cards updated to include utility plugin count
+
+**Technical Enhancements:**
+-   New `pluginManager_filterBySearch()` function for search filtering
+-   New `pluginManager_highlightSearch()` function for search term highlighting
+-   Enhanced `pluginManager_sortPlugins()` with 4 sort methods
+-   New `pluginManager_isFavorite()` and `pluginManager_toggleFavorite()` functions
+-   New `pluginManager_separateFavorites()` function for favorites management
+-   New AJAX handlers: `pluginManager_toggleCompactView()` and `pluginManager_toggleFavorite()`
+-   Enhanced `pluginManager_getPluginsWithActions()` to include `isUtility` and `lastModified` fields
+-   Updated settings structure with new fields: `groupUtilityPlugins`, `compactView`, `defaultSortOrder`, `favorites`
+
+### Breaking Changes
+None - All new features are additions. Existing functionality preserved.
+
+### Migration Notes
+-   Settings file will automatically upgrade with new default values
+-   Custom sort order from v1.x will be preserved
+-   No manual intervention required
+
+---
+
 ## Version 1.02 (2026-01-23)
 
 ### Bug Fixes

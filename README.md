@@ -44,7 +44,7 @@ Each plugin card displays:
 
 ### Version Checking & Updates
 
--   **Automatic Update Detection**: Checks for available plugin updates from Interactive Tools and Sagentic Web Design RSS feeds
+-   **Automatic Update Detection**: Checks for available plugin updates from the Interactive Tools plugin feed
 -   **Update Badges**: Visual indicators on plugin cards when newer versions are available
 -   **Version Comparison**: Shows current version vs. available version
 -   **24-Hour Cache**: Update checks are cached to minimize server requests
@@ -182,7 +182,7 @@ Each plugin card shows:
 **Check for plugin updates automatically**
 
 -   Enables automatic checking for plugin updates from RSS feeds
--   Checks Interactive Tools and Sagentic Web Design plugin libraries
+-   Checks the Interactive Tools plugin library
 -   Update checks are cached for 24 hours
 -   Update badges appear on plugin cards when newer versions are available
 -   Default: Enabled
