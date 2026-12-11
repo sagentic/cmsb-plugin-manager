@@ -910,7 +910,7 @@ function pluginManager_saveSortOrder(): void
 	security_dieOnInvalidCsrfToken();
 
 	// Check admin access
-	if (!isAdmin()) {
+	if (empty($GLOBALS['CURRENT_USER']['isAdmin'])) {
 		die(json_encode(['error' => 'Unauthorized']));
 	}
 

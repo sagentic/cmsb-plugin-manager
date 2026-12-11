@@ -2,7 +2,7 @@
 /*
 Plugin Name: Plugin Manager
 Description: Enhanced plugin management dashboard for CMS Builder - search, sort, favorite, and manage plugins with advanced filtering
-Version: 2.00
+Version: 2.01
 CMS Version Required: 3.50
 Author: Sagentic Web Design
 Author URI: https://www.sagentic.com
@@ -14,7 +14,7 @@ if (inCLI()) {
 }
 
 // Plugin constants
-$GLOBALS['PLUGINMANAGER_VERSION'] = '2.00';
+$GLOBALS['PLUGINMANAGER_VERSION'] = '2.01';
 
 // Load helper functions
 require_once __DIR__ . '/pluginManager_functions.php';

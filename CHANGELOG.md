@@ -1,5 +1,11 @@
 # Changelog
 
+## Version 2.01 (2026-12-11)
+
+### CMS Builder 4.0
+
+-   Fixed: saving the plugin sort order called `isAdmin()`, which isn't a CMS Builder function, and stopped with a fatal error. It now checks the signed-in user's admin flag
+
 ## Version 2.00 (2026-01-26, updated 2026-12-07)
 
 ### CMS Builder 4.0 and fleet release (2026-12-07)
